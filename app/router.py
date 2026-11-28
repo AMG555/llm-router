@@ -151,18 +151,43 @@ class Router:
 
     # ---------------- ordering ----------------
     def _swrr(self, cands):
+        # Smooth Weighted Round Robin (Nginx algorithm).
+        #
+        # Bug in the old code: `total` was recomputed from `remaining` after
+        # each pop, so it shrank as candidates were removed. The last candidate
+        # removed received the smallest penalty and therefore the highest score
+        # on the next call. With N equal-weight keys the ordering reversed every
+        # call (k0..kN → kN..k0 → k0..kN …), so only 2 keys ever got traffic.
+        #
+        # Fix: `total` is fixed once for the whole pass. We also separate the
+        # local ordering state (used to produce the full ranked list) from the
+        # persistent inter-call state (updated with exactly one Nginx SWRR step
+        # so the cross-call distribution is correct).
+        total = sum(c["weight"] for c in cands) or 1.0
+
+        # Local copy for ordering; pre-increment all weights (standard SWRR step).
+        local = {}
+        for c in cands:
+            k = c["cid"] + c["tid"]
+            local[k] = self.swrr.get(k, 0.0) + c["weight"]
+
+        # Produce full ordering: repeatedly pick highest, subtract fixed total.
         remaining = list(cands)
-        cur = {c["cid"] + c["tid"]: self.swrr.get(c["cid"] + c["tid"], 0.0) for c in remaining}
         ordered = []
         while remaining:
-            total = sum(c["weight"] for c in remaining) or 1.0
-            best = max(remaining, key=lambda c: cur[c["cid"] + c["tid"]] + c["weight"])
-            key = best["cid"] + best["tid"]
-            cur[key] = cur[key] + best["weight"] - total
+            best = max(remaining, key=lambda c: local[c["cid"] + c["tid"]])
+            local[best["cid"] + best["tid"]] -= total
             ordered.append(best)
             remaining.remove(best)
-        for k, v in cur.items():
-            self.swrr[k] = v
+
+        # Persist exactly one Nginx SWRR step (pre-increment + winner penalty)
+        # so the inter-call state stays correct for all pool sizes and weights.
+        for c in cands:
+            k = c["cid"] + c["tid"]
+            self.swrr[k] = self.swrr.get(k, 0.0) + c["weight"]
+        winner_key = ordered[0]["cid"] + ordered[0]["tid"]
+        self.swrr[winner_key] -= total
+
         return ordered
 
     def order(self, cands, strategy, sticky, session):
