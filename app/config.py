@@ -66,6 +66,11 @@ class Settings:
         # How often (seconds) to re-check the public egress IP.
         self.egress_check_interval = int(os.getenv("EGRESS_CHECK_INTERVAL", "900"))
 
+        # --- sticky sessions ---
+        # Number of requests a session pin holds before advancing one slot.
+        # Set to 1 to disable stickiness (pure round-robin per session).
+        self.sticky_uses = int(os.getenv("STICKY_USES", "2"))
+
         # --- misc ---
         self.bootstrap = os.getenv("BOOTSTRAP_CONFIG", "").strip()
         # Optional URL to a JSON config restored on boot when the DB is empty
